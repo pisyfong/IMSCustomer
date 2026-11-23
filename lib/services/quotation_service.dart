@@ -1038,6 +1038,16 @@ class QuotationService {
     return await QuotationLogger.generateSQLRecoveryScript();
   }
 
+  /// Both backup logs verbatim, for export as a file.
+  Future<String> readRawLogs() async {
+    return await QuotationLogger.readRawLogs();
+  }
+
+  /// Extract the backup-log entries for specific quotations.
+  Future<String> extractLogEntriesFor(String query) async {
+    return await QuotationLogger.extractEntriesFor(query);
+  }
+
   /// Clean up old log files (keep last 30 days)
   Future<void> cleanupOldLogs() async {
     await QuotationLogger.cleanupOldLogs();

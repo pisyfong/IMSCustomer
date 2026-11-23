@@ -281,4 +281,124 @@ class QuotationLogger {
       return '-- Error generating recovery script: $e';
     }
   }
+
+  /// Both log files, verbatim, for export as a file.
+  ///
+  /// Deliberately unparsed: a line the formatter would choke on is exactly the
+  /// line worth having when a document is missing.
+  static Future<String> readRawLogs() async {
+    try {
+      final logDir = await _getLogDirectory();
+      final out = StringBuffer();
+      for (final name in [_logFileName, _itemsLogFileName, _duplicateLogFileName]) {
+        final f = File('${logDir.path}/$name');
+        out.writeln('===== $name =====');
+        if (await f.exists()) {
+          out.writeln('-- ${await f.length()} bytes, modified ${await f.lastModified()}');
+          out.writeln(await f.readAsString());
+        } else {
+          out.writeln('-- does not exist');
+        }
+        out.writeln();
+      }
+      return out.toString();
+    } catch (e) {
+      print('❌ LOGGER ERROR: Failed to read raw logs: $e');
+      return '-- Error reading logs: $e';
+    }
+  }
+
+  /// Pull the backup-log entries for named quotations only.
+  ///
+  /// [generateSQLRecoveryScript] emits every entry in both logs, which on a
+  /// device carrying weeks of history is past what the system clipboard will
+  /// take — the copy reports success and there is nothing to paste anywhere.
+  /// Recovery in practice needs a handful of documents, so this filters first
+  /// and writes one line per item rather than a nine-line INSERT, which is the
+  /// difference between megabytes and a few hundred characters.
+  ///
+  /// Matching is a case-insensitive substring test against the raw line, so a
+  /// partial number (`2611046`) finds the entry without the operator having to
+  /// reproduce the prefix and separators exactly.
+  static Future<String> extractEntriesFor(String query) async {
+    final wanted = query
+        .split(RegExp(r'[\s,;]+'))
+        .map((e) => e.trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (wanted.isEmpty) {
+      return '-- Enter one or more quotation numbers to extract.';
+    }
+
+    try {
+      final logDir = await _getLogDirectory();
+      final out = StringBuffer();
+      out.writeln('-- Backup log extract for: ${wanted.join(', ')}');
+      out.writeln(
+          '-- Generated: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now())}');
+      out.writeln('-- Source: ${logDir.path}');
+      out.writeln();
+
+      bool hit(String line) {
+        final up = line.toUpperCase();
+        return wanted.any(up.contains);
+      }
+
+      final headerFile = File('${logDir.path}/$_logFileName');
+      int headers = 0;
+      if (await headerFile.exists()) {
+        out.writeln('-- HEADERS --');
+        for (final line in await headerFile.readAsLines()) {
+          if (line.trim().isEmpty || !hit(line)) continue;
+          headers++;
+          try {
+            final m = jsonDecode(line) as Map<String, dynamic>;
+            out.writeln('${m['quotePreLabel']} | ${m['action']} | '
+                'logged=${m['timestamp']} | cust=${m['customer']} | '
+                'date=${m['quoteDate']} | status=${m['status']}');
+          } catch (_) {
+            out.writeln(line);
+          }
+        }
+        if (headers == 0) out.writeln('-- none found');
+        out.writeln();
+      } else {
+        out.writeln('-- header log does not exist --');
+        out.writeln();
+      }
+
+      final itemsFile = File('${logDir.path}/$_itemsLogFileName');
+      int items = 0;
+      if (await itemsFile.exists()) {
+        out.writeln(
+            '-- ITEMS (quote | seq | sku | uom | qty | price | amount | plu | remark) --');
+        for (final line in await itemsFile.readAsLines()) {
+          if (line.trim().isEmpty || !hit(line)) continue;
+          items++;
+          try {
+            final m = jsonDecode(line) as Map<String, dynamic>;
+            out.writeln('${m['quotePreLabel']} | ${m['sequenceNo']} | '
+                '${m['skuNo']} | ${m['uom']} | ${m['quantity']} | '
+                '${m['unitPrice']} | ${m['amount']} | ${m['pluNo']} | '
+                '${m['remark']}');
+          } catch (_) {
+            // An unparseable line is still the only surviving record of that
+            // item, so it goes out raw rather than being dropped.
+            out.writeln(line);
+          }
+        }
+        if (items == 0) out.writeln('-- none found');
+        out.writeln();
+      } else {
+        out.writeln('-- items log does not exist at all --');
+        out.writeln();
+      }
+
+      out.writeln('-- Totals: $headers header entries, $items item entries');
+      return out.toString();
+    } catch (e) {
+      print('❌ LOGGER ERROR: Failed to extract log entries: $e');
+      return '-- Error extracting log entries: $e';
+    }
+  }
 }

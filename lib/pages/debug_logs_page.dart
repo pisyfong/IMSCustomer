@@ -4,6 +4,7 @@ import 'package:isar/isar.dart';
 import '../services/quotation_service.dart';
 import '../services/signalr_service.dart';
 import '../services/data_integrity_service.dart';
+import '../services/log_export_service.dart';
 import '../models/quotation.dart';
 import '../models/quote_item.dart';
 import '../main.dart';
@@ -23,6 +24,13 @@ class _DebugLogsPageState extends State<DebugLogsPage> {
   bool _isLoading = false;
   IntegrityReport? _integrityReport;
   String _integrityProgress = '';
+  final TextEditingController _extractController = TextEditingController();
+
+  @override
+  void dispose() {
+    _extractController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -65,6 +73,75 @@ class _DebugLogsPageState extends State<DebugLogsPage> {
       _showError('Failed to generate SQL script: $e');
     } finally {
       setState(() => _isLoading = false);
+    }
+  }
+
+  /// Extract only the named quotations from the backup logs.
+  ///
+  /// The full recovery script is too large for the system clipboard on a
+  /// device with any real history — the copy appears to work and pastes
+  /// nothing. This keeps the result small enough to leave the device.
+  Future<void> _extractEntries() async {
+    final query = _extractController.text.trim();
+    if (query.isEmpty) {
+      _showError('Enter one or more quotation numbers first');
+      return;
+    }
+    setState(() => _isLoading = true);
+    try {
+      final text = await _quotationService.extractLogEntriesFor(query);
+      setState(() {
+        _sqlScript = text;
+        _isLoading = false;
+      });
+      _showSuccess('Extract ready (${text.length} characters)');
+    } catch (e) {
+      _showError('Failed to extract log entries: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  /// Send whatever is on screen out as a file.
+  ///
+  /// This is the route that has no size limit — see [LogExportService] for why
+  /// the copy button cannot be fixed.
+  Future<void> _shareVisible() async {
+    if (_sqlScript.isEmpty) {
+      _showError('Nothing to share yet — generate or extract first');
+      return;
+    }
+    setState(() => _isLoading = true);
+    try {
+      await LogExportService().shareText(
+        title: 'IMS Customer — quotation log export',
+        body: _sqlScript,
+        fileName:
+            'quotation_logs_${DateTime.now().toIso8601String().substring(0, 10)}.pdf',
+      );
+    } catch (e) {
+      _showError('Failed to share: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Export both log files whole, unparsed, as a shareable file.
+  Future<void> _shareRawLogs() async {
+    setState(() => _isLoading = true);
+    try {
+      final raw = await _quotationService.readRawLogs();
+      await LogExportService().shareText(
+        title: 'IMS Customer — raw backup logs',
+        body: raw,
+        fileName:
+            'raw_backup_logs_${DateTime.now().toIso8601String().substring(0, 10)}.pdf',
+      );
+      _showSuccess('Exported ${raw.length} characters');
+    } catch (e) {
+      _showError('Failed to export logs: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -554,7 +631,79 @@ class _DebugLogsPageState extends State<DebugLogsPage> {
                   ),
                   
                   const SizedBox(height: 16),
-                  
+
+                  // Targeted extract. The full script is unusable on a device
+                  // with history: it exceeds the clipboard and copies nothing.
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Extract Specific Quotations',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Reads the backup logs for these documents only, '
+                            'small enough to copy and paste out.',
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey[600]),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _extractController,
+                            minLines: 1,
+                            maxLines: 3,
+                            textCapitalization: TextCapitalization.characters,
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                              labelText: 'Quotation numbers',
+                              hintText: '2611046 2611047 2611048',
+                              helperText:
+                                  'Separate with spaces or commas. Partial '
+                                  'numbers match.',
+                              helperMaxLines: 2,
+                            ),
+                            onSubmitted: (_) => _extractEntries(),
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: _isLoading ? null : _extractEntries,
+                              icon: const Icon(Icons.filter_alt),
+                              label: const Text('Extract From Logs'),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: _isLoading ? null : _shareRawLogs,
+                              icon: const Icon(Icons.ios_share),
+                              label: const Text('Share Raw Logs As File'),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Sends both log files whole through the share '
+                            'sheet — no clipboard, no size limit.',
+                            style: TextStyle(
+                                fontSize: 11, color: Colors.grey[600]),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
                   // SQL Script Section
                   if (_sqlScript.isNotEmpty)
                     Card(
@@ -573,10 +722,22 @@ class _DebugLogsPageState extends State<DebugLogsPage> {
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                IconButton(
-                                  onPressed: () => _copyToClipboard(_sqlScript, 'SQL script'),
-                                  icon: const Icon(Icons.copy),
-                                  tooltip: 'Copy to clipboard',
+                                Row(
+                                  children: [
+                                    IconButton(
+                                      onPressed: () => _copyToClipboard(
+                                          _sqlScript, 'SQL script'),
+                                      icon: const Icon(Icons.copy),
+                                      tooltip: 'Copy to clipboard '
+                                          '(fails silently over ~1 MB)',
+                                    ),
+                                    IconButton(
+                                      onPressed:
+                                          _isLoading ? null : _shareVisible,
+                                      icon: const Icon(Icons.ios_share),
+                                      tooltip: 'Share as file (no size limit)',
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -591,7 +752,10 @@ class _DebugLogsPageState extends State<DebugLogsPage> {
                                 border: Border.all(color: Colors.grey[300]!),
                               ),
                               child: SingleChildScrollView(
-                                child: Text(
+                                // Selectable so a long-press can take part of
+                                // it by hand when the copy button's payload is
+                                // too large for the clipboard.
+                                child: SelectableText(
                                   _sqlScript,
                                   style: const TextStyle(
                                     fontFamily: 'monospace',
