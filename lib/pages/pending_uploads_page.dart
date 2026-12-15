@@ -543,13 +543,26 @@ class _PendingUploadsPageState extends State<PendingUploadsPage>
         _selected.clear();
         _isUploading = false;
       });
+      // A skip is not a success. It means the document's item lines are gone
+      // from this device and the uploader will refuse it on every future
+      // attempt, so saying "Uploaded 0 of 1" in green and leaving it at that
+      // is how documents sat stranded for weeks without anyone understanding
+      // why. Say what happened and what not to do about it.
+      final skipped = _lastSkipped ?? 0;
+      final failed = _lastFailed ?? 0;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor:
-              (_lastFailed ?? 0) > 0 ? Colors.orange : Colors.green,
+              (failed > 0 || skipped > 0) ? Colors.orange : Colors.green,
+          duration: Duration(seconds: skipped > 0 ? 10 : 4),
           content: Text(
             'Uploaded ${_lastSynced ?? 0} of ${_lastTotal ?? 0}'
-            '${(_lastFailed ?? 0) > 0 ? "  (${_lastFailed} failed)" : ""}',
+            '${failed > 0 ? "  ($failed failed)" : ""}'
+            '${skipped > 0 ? "\n\n$skipped skipped: the item lines are "
+                "missing on this device, so "
+                "${skipped == 1 ? 'it' : 'they'} cannot be sent.\n"
+                "Do NOT clear the cache. Export the backup log from "
+                "Settings > Debug Logs and send it in." : ""}',
           ),
         ),
       );

@@ -465,11 +465,27 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
   }
   
   Future<void> _clearCache(String type) async {
+    // Quotations that have never reached the server are kept, not cleared.
+    // Say so up front: "sync is stuck, clear the cache" is exactly the reflex
+    // that used to destroy them.
+    final unsentCount = (type == 'Quotations' || type == 'All')
+        ? await isar.quotations.filter().isSyncedEqualTo(false).count()
+        : 0;
+    final keepNote = unsentCount > 0
+        ? '\n\n$unsentCount unsent quotation${unsentCount == 1 ? '' : 's'} '
+            'and the matching items will be kept.'
+        : '';
+
+    // The count above is an await, so the widget may be gone by now.
+    if (!mounted) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Clear Cache'),
-        content: Text('Are you sure you want to clear $type cache?\n\nThis will remove all locally stored data and require a fresh sync.'),
+        content: Text('Are you sure you want to clear $type cache?\n\n'
+            'This will remove all locally stored data and require a fresh '
+            'sync.$keepNote'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -486,12 +502,14 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     
     if (confirmed != true) return;
     
+    int preservedQuotations = 0;
+
     try {
       await isar.writeTxn(() async {
         switch (type) {
           case 'Quotations':
             await isar.collection<Quote>().clear();
-            await isar.collection<QuoteItem>().clear();
+            preservedQuotations = await _clearQuoteItemsKeepingUnsynced();
             // Drop the per-(company,table) checkpoints for quote tables so
             // the next BaseTxnSync starts fresh instead of trying delta-only.
             await isar.syncCheckpoints
@@ -526,7 +544,7 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
             break;
           case 'All':
             await isar.collection<Quote>().clear();
-            await isar.collection<QuoteItem>().clear();
+            preservedQuotations = await _clearQuoteItemsKeepingUnsynced();
             await isar.collection<Invoice>().clear();
             await isar.collection<InvoiceItem>().clear();
             await isar.collection<Customer>().clear();
@@ -545,7 +563,10 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('✅ $type cache cleared'),
+            content: Text(preservedQuotations > 0
+                ? '✅ $type cache cleared — kept $preservedQuotations unsent '
+                    'quotation${preservedQuotations == 1 ? '' : 's'}'
+                : '✅ $type cache cleared'),
             backgroundColor: Colors.green,
           ),
         );
@@ -562,6 +583,44 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     }
   }
   
+  /// Clear the cached quote lines, except those belonging to a quotation that
+  /// has not reached the server yet.
+  ///
+  /// Those lines are the only copy of the document. Dropping them strands the
+  /// header permanently: the uploader refuses to send a header with no items
+  /// (`if (quotationItems.isEmpty)` in QuotationService), so the quotation can
+  /// never sync, and nothing in the UI says why. It reports "Uploaded 0 of 1"
+  /// and the row sits there forever.
+  ///
+  /// This is how FS36/SQ/2611005, FS34/SQ/2611046-2611050 and FS44/SQ/2611001
+  /// were lost. The first six were recovered only because the backup log is
+  /// written before the database save, never from the database itself.
+  ///
+  /// Must be called inside a write transaction.
+  Future<int> _clearQuoteItemsKeepingUnsynced() async {
+    final pending =
+        await isar.quotations.filter().isSyncedEqualTo(false).findAll();
+
+    if (pending.isEmpty) {
+      await isar.collection<QuoteItem>().clear();
+      return 0;
+    }
+
+    final keep = <String>{
+      for (final q in pending) '${q.companyCode}|${q.quotePreLabel}',
+    };
+
+    // Delete by id rather than clear(): a whole-collection clear is what loses
+    // the documents, and there is no Isar filter for "not in this set".
+    final doomed = (await isar.quoteItems.where().findAll())
+        .where((i) => !keep.contains('${i.companyCode}|${i.quotePreLabel}'))
+        .map((i) => i.id)
+        .toList();
+
+    await isar.quoteItems.deleteAll(doomed);
+    return pending.length;
+  }
+
   String _formatLastSync() {
     if (_lastSyncTime == null) return 'Never';
     
